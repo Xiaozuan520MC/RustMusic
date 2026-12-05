@@ -354,7 +354,7 @@ pub fn help_body(lang: Lang) -> &'static str {
              <b>歌词</b>\n点击播放栏「词」按钮打开滚动歌词，支持内嵌歌词和同名 .lrc。\n\n\
              <b>3D 空间音频</b>\n在设置中调整环绕速度、空间宽度和混响，然后点击歌曲行的「3D」按钮生成 xxx-3d.mp3。\n\n\
              <b>收藏与移除</b>\n歌曲右侧星标收藏；顶栏「收藏夹」只看收藏；垃圾桶可选择仅从列表移除（不删磁盘文件）或直接删除文件。\n\n\
-             <b>后台播放</b>\n最小化窗口后音乐继续播放；关闭窗口或按 Ctrl+Q 会退出程序。\n\n\
+             <b>后台播放</b>\n最小化窗口后音乐继续播放；关闭窗口会隐藏到系统托盘并继续播放；按 Ctrl+Q 或托盘「退出」才会退出程序。\n\n\
              <b>倍速</b>\n点击播放栏的速度按钮循环切换。"
         }
         Lang::En => {
@@ -363,7 +363,7 @@ pub fn help_body(lang: Lang) -> &'static str {
              <b>Lyrics</b>\nClick “LRC” in the player bar to show scrolling lyrics. Embedded lyrics and sidecar .lrc files are supported.\n\n\
              <b>3D spatial audio</b>\nAdjust rotation speed, width and reverb in Settings, then click the “3D” button on a song row to create xxx-3d.mp3.\n\n\
              <b>Favorites &amp; removal</b>\nStar a song to favorite it; “Favorites” filters the list; the trash button can remove it from the list only or delete the file from disk.\n\n\
-             <b>Background</b>\nMinimize the window to keep playing; close the window or press Ctrl+Q to quit.\n\n\
+             <b>Background</b>\nMinimize the window to keep playing; closing it hides to the system tray and keeps playing; press Ctrl+Q or use “Quit” in the tray to exit.\n\n\
              <b>Speed</b>\nClick the speed button to cycle through playback speeds."
         }
         Lang::Ja => {
@@ -372,7 +372,7 @@ pub fn help_body(lang: Lang) -> &'static str {
              <b>歌詞</b>\n再生バーの「歌詞」ボタンでスクロール歌詞を表示。埋め込み歌詞と同名の .lrc に対応。\n\n\
              <b>3D 空間オーディオ</b>\n設定で回転速度・広がり・残響を調整し、曲行の「3D」ボタンで xxx-3d.mp3 を生成します。\n\n\
              <b>お気に入りと削除</b>\n曲右側の星でお気に入り登録；上部の「お気に入り」で絞り込み；ゴミ箱はリストからのみ削除するか、ファイル自体を削除するかを選べます。\n\n\
-             <b>バックグラウンド再生</b>\n最小化しても再生は続きます；ウィンドウを閉じるか Ctrl+Q で終了。\n\n\
+             <b>バックグラウンド再生</b>\n最小化しても再生は続きます；ウィンドウを閉じるとトレイに隠れて再生を続けます；Ctrl+Q またはトレイの「終了」で終了します。\n\n\
              <b>再生速度</b>\n再生バーの速度ボタンで切り替えます。"
         }
         Lang::Ko => {
@@ -381,7 +381,7 @@ pub fn help_body(lang: Lang) -> &'static str {
              <b>가사</b>\n재생 바의 “가사” 버튼으로 스크롤 가사를 표시합니다. 내장 가사와 같은 이름의 .lrc 파일을 지원합니다.\n\n\
              <b>3D 공간 오디오</b>\n설정에서 회전 속도, 공간 폭, 잔향을 조정한 뒤 곡 행의 “3D” 버튼을 눌러 xxx-3d.mp3을 생성합니다.\n\n\
              <b>즐겨찾기 및 삭제</b>\n곡 오른쪽의 별로 즐겨찾기; 상단 “즐겨찾기”로 필터링; 휴지통은 목록에서만 제거하거나 디스크의 파일을 삭제할 수 있습니다.\n\n\
-             <b>백그라운드 재생</b>\n창을 최소화해도 재생이 계속됩니다; 창을 닫거나 Ctrl+Q로 종료합니다.\n\n\
+             <b>백그라운드 재생</b>\n창을 최소화해도 재생이 계속됩니다; 창을 닫으면 트레이로 숨겨져 재생이 계속됩니다; Ctrl+Q 또는 트레이의 “종료”로 종료합니다.\n\n\
              <b>재생 속도</b>\n재생 바의 속도 버튼을 눌러 전환합니다."
         }
     }

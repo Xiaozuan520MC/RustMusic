@@ -728,10 +728,10 @@ pub fn build(app: &gtk::Application) {
     ui.apply_language();
 
     let ui_close = ui.clone();
-    let app_close = app.clone();
-    ui.window.connect_close_request(move |_| {
+    ui.window.connect_close_request(move |window| {
         ui_close.save_state();
-        app_close.quit();
+        // 关闭窗口只隐藏到后台继续播放；退出请用 Ctrl+Q 或托盘菜单。
+        window.set_visible(false);
         glib::Propagation::Stop
     });
 
@@ -1545,6 +1545,14 @@ fn convert_spatial(
     let source = track.path.clone();
     let target = output.clone();
     let title = track.title.clone();
+    // 3D 文件使用新文件名，原同名 .lrc 或手动导入的歌词需要一并带到新文件。
+    let source_lrc = state
+        .lyrics
+        .borrow()
+        .get(&track.path)
+        .cloned()
+        .filter(|path| path.is_file())
+        .or_else(|| find_lrc(&track.path, &track.title));
     std::thread::spawn(move || {
         let result = run_spatial_ffmpeg(&source, &target, settings, lang, &title);
         let _ = tx.send(result);
@@ -1559,6 +1567,14 @@ fn convert_spatial(
             let lang = state_done.lang.get();
             match result {
                 Ok(()) => {
+                    if let Some(lrc) = source_lrc.as_ref() {
+                        let lrc_target = output.with_extension("lrc");
+                        let copied = lrc == &lrc_target || fs::copy(lrc, &lrc_target).is_ok();
+                        state_done.lyrics.borrow_mut().insert(
+                            output.clone(),
+                            if copied { lrc_target } else { lrc.clone() },
+                        );
+                    }
                     let track = library::read_track(&output);
                     upsert_track(&store_done, track);
                     filter_done.changed(gtk::FilterChange::Different);
