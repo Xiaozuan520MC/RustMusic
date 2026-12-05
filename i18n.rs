@@ -175,10 +175,10 @@ strings! {
     ],
     OpenHelp => ["打开帮助", "Open Help", "ヘルプを開く", "도움말 열기"],
     About => [
-        "RustMusic 0.1.2 · 纯 Rust + GTK4",
-        "RustMusic 0.1.2 · Pure Rust + GTK4",
-        "RustMusic 0.1.2 · Pure Rust + GTK4",
-        "RustMusic 0.1.2 · Pure Rust + GTK4",
+        "RustMusic 0.1.3 · 纯 Rust + GTK4",
+        "RustMusic 0.1.3 · Pure Rust + GTK4",
+        "RustMusic 0.1.3 · Pure Rust + GTK4",
+        "RustMusic 0.1.3 · Pure Rust + GTK4",
     ],
     Done => ["完成", "Done", "完了", "완료"],
     AddFavorite => [
