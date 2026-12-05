@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 
@@ -31,7 +31,10 @@ pub struct Player {
     speed: f32,
     path: Option<PathBuf>,
     backend: Backend,
+    /// 最近一次确定的播放位置。
     base_position: Duration,
+    /// 从 base_position 开始播放的时刻，用于按倍速推算当前位置。
+    anchor: Instant,
 }
 
 impl Player {
@@ -51,6 +54,7 @@ impl Player {
             path: None,
             backend: Backend::Native,
             base_position: Duration::ZERO,
+            anchor: Instant::now(),
         }
     }
 
@@ -70,6 +74,11 @@ impl Player {
     }
 
     pub fn set_speed(&mut self, speed: f32) {
+        // 变速前先把当前进度结算到 base_position，后续按新倍速继续推算。
+        if self.state == PlaybackState::Playing {
+            self.base_position = self.position();
+            self.anchor = Instant::now();
+        }
         self.speed = speed.clamp(0.25, 4.0);
         if let Some(sink) = &self.sink {
             sink.set_speed(self.speed);
@@ -127,18 +136,26 @@ impl Player {
         self.path = Some(path.to_path_buf());
         self.backend = backend;
         self.base_position = offset;
+        self.anchor = Instant::now();
     }
 
     pub fn pause(&mut self) {
-        if let Some(sink) = &self.sink {
-            sink.pause();
+        if self.sink.is_some() {
+            self.base_position = self.position();
+            self.anchor = Instant::now();
+            if let Some(sink) = &self.sink {
+                sink.pause();
+            }
             self.state = PlaybackState::Paused;
         }
     }
 
     pub fn resume(&mut self) {
-        if let Some(sink) = &self.sink {
-            sink.play();
+        if self.sink.is_some() {
+            self.anchor = Instant::now();
+            if let Some(sink) = &self.sink {
+                sink.play();
+            }
             self.state = PlaybackState::Playing;
         }
     }
@@ -151,6 +168,7 @@ impl Player {
         self.path = None;
         self.backend = Backend::Native;
         self.base_position = Duration::ZERO;
+        self.anchor = Instant::now();
     }
 
     pub fn seek(&mut self, position: Duration) -> Result<(), String> {
@@ -158,40 +176,43 @@ impl Player {
             return Err("当前没有正在播放的曲目".to_string());
         };
 
-        match self.backend {
-            Backend::Native => {
-                let sink = self
-                    .sink
-                    .as_ref()
-                    .ok_or_else(|| "当前没有正在播放的曲目".to_string())?;
-                sink.try_seek(position).map_err(|err| err.to_string())
-            }
-            Backend::Ffmpeg => {
-                let source = spawn_ffmpeg(&path, position)?;
-                let was_paused = self.state == PlaybackState::Paused;
-                let sink = self.make_sink()?;
-                if was_paused {
-                    sink.pause();
-                }
-                sink.append(source);
+        // 变速播放时 rodio 会按倍速换算 seek 目标，位置容易偏移；此时直接用
+        // ffmpeg 从目标位置重建解码流，保证前后跳转都准确。
+        let native_ok = self.backend == Backend::Native
+            && (self.speed - 1.0).abs() < 0.001
+            && self
+                .sink
+                .as_ref()
+                .map(|sink| sink.try_seek(position).is_ok())
+                .unwrap_or(false);
 
-                if let Some(old_sink) = self.sink.take() {
-                    old_sink.stop();
-                }
-                self.sink = Some(sink);
-                self.base_position = position;
-                Ok(())
+        if !native_ok {
+            let was_paused = self.state == PlaybackState::Paused;
+            let source = spawn_ffmpeg(&path, position)?;
+            let sink = self.make_sink()?;
+            if was_paused {
+                sink.pause();
             }
+            sink.append(source);
+
+            if let Some(old_sink) = self.sink.take() {
+                old_sink.stop();
+            }
+            self.sink = Some(sink);
+            self.backend = Backend::Ffmpeg;
         }
+
+        self.base_position = position;
+        self.anchor = Instant::now();
+        Ok(())
     }
 
     pub fn position(&self) -> Duration {
-        self.base_position
-            + self
-                .sink
-                .as_ref()
-                .map(Sink::get_pos)
-                .unwrap_or(Duration::ZERO)
+        if self.state == PlaybackState::Playing {
+            self.base_position + self.anchor.elapsed().mul_f32(self.speed)
+        } else {
+            self.base_position
+        }
     }
 
     /// 当前曲目是否自然播放结束。

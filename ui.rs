@@ -13,6 +13,7 @@ use gtk::pango;
 use gtk::prelude::*;
 use ksni::blocking::TrayMethods as KsniTrayMethods;
 
+use crate::i18n::{self, Key, Lang};
 use crate::library::{self, Track};
 use crate::player::{PlaybackState, Player};
 
@@ -42,37 +43,6 @@ enum RepeatMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Lang {
-    #[default]
-    Zh,
-    En,
-}
-
-impl Lang {
-    fn t(self, zh: &'static str, en: &'static str) -> &'static str {
-        match self {
-            Lang::Zh => zh,
-            Lang::En => en,
-        }
-    }
-
-    fn from_code(code: &str) -> Option<Self> {
-        match code.trim() {
-            "zh" => Some(Lang::Zh),
-            "en" => Some(Lang::En),
-            _ => None,
-        }
-    }
-
-    fn code(self) -> &'static str {
-        match self {
-            Lang::Zh => "zh",
-            Lang::En => "en",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum EmptyKind {
     #[default]
     Welcome,
@@ -86,12 +56,38 @@ struct SavedState {
     volume: Option<f32>,
     favorites: HashSet<PathBuf>,
     removed: HashSet<PathBuf>,
+    lyrics: HashMap<PathBuf, PathBuf>,
+    spatial: SpatialSettings,
     lang: Option<Lang>,
+}
+
+/// 3D 空间音频的生成参数。
+#[derive(Clone, Copy)]
+struct SpatialSettings {
+    /// 环绕速度（Hz）
+    speed: f32,
+    /// 空间宽度（0..1）
+    width: f32,
+    /// 混响强度（0..1）
+    reverb: f32,
+}
+
+impl Default for SpatialSettings {
+    fn default() -> Self {
+        Self {
+            speed: 0.08,
+            width: 0.7,
+            reverb: 0.3,
+        }
+    }
 }
 
 struct LibraryState {
     favorites: RefCell<HashSet<PathBuf>>,
     removed: RefCell<HashSet<PathBuf>>,
+    /// 用户手动导入的歌词：音频路径 -> .lrc 路径
+    lyrics: RefCell<HashMap<PathBuf, PathBuf>>,
+    spatial: Cell<SpatialSettings>,
     favorites_only: Cell<bool>,
     lang: Cell<Lang>,
 }
@@ -101,6 +97,8 @@ pub fn build(app: &gtk::Application) {
     let library_state = Rc::new(LibraryState {
         favorites: RefCell::new(saved.favorites.clone()),
         removed: RefCell::new(saved.removed.clone()),
+        lyrics: RefCell::new(saved.lyrics.clone()),
+        spatial: Cell::new(saved.spatial),
         favorites_only: Cell::new(false),
         lang: Cell::new(saved.lang.unwrap_or_default()),
     });
@@ -118,7 +116,7 @@ pub fn build(app: &gtk::Application) {
     brand.append(&app_title);
 
     let search = gtk::SearchEntry::builder()
-        .placeholder_text(lang.t("搜索歌曲、艺术家或专辑", "Search songs, artists or albums"))
+        .placeholder_text(i18n::t(lang, Key::SearchPlaceholder))
         .width_request(360)
         .build();
     search.add_css_class("search-entry");
@@ -129,32 +127,29 @@ pub fn build(app: &gtk::Application) {
     header_left.append(&search);
 
     let settings_btn = gtk::Button::from_icon_name("emblem-system-symbolic");
-    settings_btn.set_tooltip_text(Some(lang.t("设置 (Ctrl+,)", "Settings (Ctrl+,)")));
+    settings_btn.set_tooltip_text(Some(i18n::t(lang, Key::SettingsTooltip)));
     settings_btn.add_css_class("flat");
     settings_btn.add_css_class("help-button");
 
     let favorites_icon = gtk::Image::from_icon_name("non-starred-symbolic");
     favorites_icon.set_pixel_size(16);
-    let favorites_label = gtk::Label::new(Some(lang.t("收藏夹", "Favorites")));
+    let favorites_label = gtk::Label::new(Some(i18n::t(lang, Key::Favorites)));
     let favorites_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     favorites_content.append(&favorites_icon);
     favorites_content.append(&favorites_label);
     let favorites_btn = gtk::ToggleButton::builder()
         .child(&favorites_content)
-        .tooltip_text(lang.t("只看收藏的歌曲", "Show favorites only"))
+        .tooltip_text(i18n::t(lang, Key::FavoritesHint))
         .css_classes(["flat", "favorites-toggle"])
         .build();
 
-    let import_label = gtk::Label::new(Some(lang.t("导入文件夹", "Import Folder")));
+    let import_label = gtk::Label::new(Some(i18n::t(lang, Key::ImportFolder)));
     let import_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     import_content.append(&gtk::Image::from_icon_name("folder-open-symbolic"));
     import_content.append(&import_label);
     let import_btn = gtk::Button::builder()
         .child(&import_content)
-        .tooltip_text(lang.t(
-            "扫描一个文件夹并导入其中的音乐",
-            "Scan a folder and import its music",
-        ))
+        .tooltip_text(i18n::t(lang, Key::ImportHint))
         .css_classes(["suggested-action", "import-button"])
         .build();
     import_btn.set_margin_end(6);
@@ -172,16 +167,13 @@ pub fn build(app: &gtk::Application) {
     let empty_icon = logo_widget(104);
     empty_icon.set_margin_bottom(2);
 
-    let empty_title = gtk::Label::new(Some(lang.t("还没有音乐", "No music yet")));
+    let empty_title = gtk::Label::new(Some(i18n::t(lang, Key::NoMusicYet)));
     empty_title.add_css_class("empty-title");
 
-    let empty_sub = gtk::Label::new(Some(lang.t(
-        "点击右上角「导入文件夹」，或直接选择音乐目录",
-        "Use “Import Folder” in the top-right, or choose a music folder",
-    )));
+    let empty_sub = gtk::Label::new(Some(i18n::t(lang, Key::NoMusicHint)));
     empty_sub.add_css_class("empty-sub");
 
-    let pick_btn = gtk::Button::with_label(lang.t("选择音乐文件夹", "Choose Music Folder"));
+    let pick_btn = gtk::Button::with_label(i18n::t(lang, Key::ChooseFolder));
     pick_btn.add_css_class("suggested-action");
     pick_btn.add_css_class("empty-action");
     pick_btn.set_halign(gtk::Align::Center);
@@ -200,7 +192,7 @@ pub fn build(app: &gtk::Application) {
     spinner.set_size_request(32, 32);
     spinner.set_spinning(true);
 
-    let loading_title = gtk::Label::new(Some(lang.t("正在扫描音乐…", "Scanning music…")));
+    let loading_title = gtk::Label::new(Some(i18n::t(lang, Key::Scanning)));
     loading_title.add_css_class("empty-title");
 
     let loading_sub = gtk::Label::new(None);
@@ -262,6 +254,7 @@ pub fn build(app: &gtk::Application) {
         let state = library_state.clone();
         let filter = filter.clone();
         let row_cells = row_cells.clone();
+        let store = store.clone();
         move |_, obj| {
             let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -272,7 +265,7 @@ pub fn build(app: &gtk::Application) {
                 .borrow_mut()
                 .insert(item.as_ptr() as usize, cell.clone());
 
-            if let Some((favorite, delete)) = row_buttons(&row) {
+            if let Some((favorite, spatial, delete)) = row_buttons(&row) {
                 let state_favorite = state.clone();
                 let filter_favorite = filter.clone();
                 let cell_favorite = cell.clone();
@@ -294,9 +287,30 @@ pub fn build(app: &gtk::Application) {
                     filter_favorite.changed(gtk::FilterChange::Different);
                 });
 
+                let state_spatial = state.clone();
+                let cell_spatial = cell.clone();
+                let store_spatial = store.clone();
+                let filter_spatial = filter.clone();
+                spatial.connect_clicked(move |btn| {
+                    let Some(track) = cell_spatial.borrow().clone() else {
+                        return;
+                    };
+                    let parent = btn
+                        .root()
+                        .and_then(|root| root.downcast::<gtk::Window>().ok());
+                    convert_spatial(
+                        track,
+                        parent,
+                        state_spatial.clone(),
+                        store_spatial.clone(),
+                        filter_spatial.clone(),
+                    );
+                });
+
                 let state_delete = state.clone();
                 let filter_delete = filter.clone();
                 let cell_delete = cell.clone();
+                let store_delete = store.clone();
                 delete.connect_clicked(move |btn| {
                     let Some(track) = cell_delete.borrow().clone() else {
                         return;
@@ -304,7 +318,13 @@ pub fn build(app: &gtk::Application) {
                     let parent = btn
                         .root()
                         .and_then(|root| root.downcast::<gtk::Window>().ok());
-                    delete_track(track, parent, state_delete.clone(), filter_delete.clone());
+                    delete_track(
+                        track,
+                        parent,
+                        state_delete.clone(),
+                        store_delete.clone(),
+                        filter_delete.clone(),
+                    );
                 });
             }
 
@@ -342,7 +362,7 @@ pub fn build(app: &gtk::Application) {
                 *cell.borrow_mut() = Some(track.clone());
             }
 
-            if let Some((favorite, _)) = row_buttons(&row) {
+            if let Some((favorite, _, _)) = row_buttons(&row) {
                 update_favorite_button(
                     &favorite,
                     state.favorites.borrow().contains(&track.path),
@@ -406,16 +426,13 @@ pub fn build(app: &gtk::Application) {
     stack.set_visible_child_name(STACK_EMPTY);
 
     // ---------- 播放控制栏 ----------
-    let now_title = gtk::Label::new(Some(lang.t("未在播放", "Nothing playing")));
+    let now_title = gtk::Label::new(Some(i18n::t(lang, Key::NothingPlaying)));
     now_title.set_xalign(0.0);
     now_title.set_ellipsize(pango::EllipsizeMode::End);
     now_title.set_max_width_chars(28);
     now_title.add_css_class("now-title");
 
-    let now_artist = gtk::Label::new(Some(lang.t(
-        "选择一首歌曲开始播放",
-        "Pick a song to start playing",
-    )));
+    let now_artist = gtk::Label::new(Some(i18n::t(lang, Key::PickSong)));
     now_artist.set_xalign(0.0);
     now_artist.set_ellipsize(pango::EllipsizeMode::End);
     now_artist.set_max_width_chars(28);
@@ -432,7 +449,7 @@ pub fn build(app: &gtk::Application) {
     shuffle_icon.set_pixel_size(18);
     let shuffle_btn = gtk::Button::builder()
         .child(&shuffle_icon)
-        .tooltip_text(lang.t("随机播放：关", "Shuffle: off"))
+        .tooltip_text(i18n::t(lang, Key::ShuffleOff))
         .css_classes(["flat", "control-button"])
         .build();
 
@@ -440,7 +457,7 @@ pub fn build(app: &gtk::Application) {
     prev_icon.set_pixel_size(18);
     let prev_btn = gtk::Button::builder()
         .child(&prev_icon)
-        .tooltip_text(lang.t("上一首", "Previous"))
+        .tooltip_text(i18n::t(lang, Key::Previous))
         .css_classes(["flat", "control-button"])
         .build();
 
@@ -448,7 +465,7 @@ pub fn build(app: &gtk::Application) {
     play_icon.set_pixel_size(20);
     let play_btn = gtk::Button::builder()
         .child(&play_icon)
-        .tooltip_text(lang.t("播放 / 暂停", "Play / Pause"))
+        .tooltip_text(i18n::t(lang, Key::PlayPause))
         .css_classes(["suggested-action", "play-button"])
         .build();
 
@@ -456,7 +473,7 @@ pub fn build(app: &gtk::Application) {
     next_icon.set_pixel_size(18);
     let next_btn = gtk::Button::builder()
         .child(&next_icon)
-        .tooltip_text(lang.t("下一首", "Next"))
+        .tooltip_text(i18n::t(lang, Key::Next))
         .css_classes(["flat", "control-button"])
         .build();
 
@@ -464,7 +481,7 @@ pub fn build(app: &gtk::Application) {
     repeat_icon.set_pixel_size(18);
     let repeat_btn = gtk::Button::builder()
         .child(&repeat_icon)
-        .tooltip_text(lang.t("循环播放：关", "Repeat: off"))
+        .tooltip_text(i18n::t(lang, Key::RepeatOff))
         .css_classes(["flat", "control-button"])
         .build();
 
@@ -478,17 +495,23 @@ pub fn build(app: &gtk::Application) {
 
     let speed_label = gtk::Label::new(Some("1.0x"));
     speed_label.add_css_class("speed-label");
+    let speed_tooltip = format!(
+        "{}{}{}",
+        i18n::t(lang, Key::SpeedPrefix),
+        "1.0x",
+        i18n::t(lang, Key::SpeedSuffix)
+    );
     let speed_btn = gtk::Button::builder()
         .child(&speed_label)
-        .tooltip_text(lang.t("播放速度：1.0x（点击切换）", "Speed: 1.0x (click to change)"))
+        .tooltip_text(speed_tooltip.as_str())
         .css_classes(["flat", "speed-button"])
         .build();
 
-    let lyrics_label = gtk::Label::new(Some(lang.t("词", "LRC")));
+    let lyrics_label = gtk::Label::new(Some(i18n::t(lang, Key::Lyrics)));
     lyrics_label.add_css_class("lyrics-button-label");
     let lyrics_btn = gtk::Button::builder()
         .child(&lyrics_label)
-        .tooltip_text(lang.t("显示 / 隐藏滚动歌词", "Show / hide scrolling lyrics"))
+        .tooltip_text(i18n::t(lang, Key::LyricsHint))
         .css_classes(["flat", "lyrics-button"])
         .build();
 
@@ -535,7 +558,7 @@ pub fn build(app: &gtk::Application) {
     volume_icon.add_css_class("dim-icon");
     let volume_btn = gtk::Button::builder()
         .child(&volume_icon)
-        .tooltip_text(lang.t("静音", "Mute"))
+        .tooltip_text(i18n::t(lang, Key::Mute))
         .css_classes(["flat", "volume-button"])
         .build();
 
@@ -543,7 +566,7 @@ pub fn build(app: &gtk::Application) {
     volume.set_draw_value(false);
     volume.set_value((player.volume() as f64 * 100.0).round());
     volume.set_size_request(100, -1);
-    volume.set_tooltip_text(Some(lang.t("音量", "Volume")));
+    volume.set_tooltip_text(Some(i18n::t(lang, Key::Volume)));
     volume.add_css_class("volume-scale");
 
     let volume_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -570,7 +593,7 @@ pub fn build(app: &gtk::Application) {
     lyrics_list.add_css_class("lyrics-list");
     let lyric_pad_top = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let lyric_pad_bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let placeholder = gtk::Label::new(Some(lang.t("暂无歌词", "No lyrics")));
+    let placeholder = gtk::Label::new(Some(i18n::t(lang, Key::NoLyrics)));
     placeholder.add_css_class("lyric-placeholder");
     lyrics_list.append(&lyric_pad_top);
     lyrics_list.append(&placeholder);
@@ -586,6 +609,15 @@ pub fn build(app: &gtk::Application) {
     let lyrics_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     lyrics_panel.add_css_class("lyrics-panel");
     lyrics_panel.append(&lyrics_scroll);
+
+    let import_lyrics_btn = gtk::Button::with_label(i18n::t(lang, Key::ImportLyrics));
+    import_lyrics_btn.add_css_class("flat");
+    import_lyrics_btn.add_css_class("lyrics-import");
+    let lyrics_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    lyrics_toolbar.add_css_class("lyrics-toolbar");
+    lyrics_toolbar.set_halign(gtk::Align::End);
+    lyrics_toolbar.append(&import_lyrics_btn);
+    lyrics_panel.append(&lyrics_toolbar);
 
     let lyrics_panel_revealer = gtk::Revealer::new();
     lyrics_panel_revealer.set_transition_type(gtk::RevealerTransitionType::SlideUp);
@@ -652,6 +684,7 @@ pub fn build(app: &gtk::Application) {
         lyric_revealer,
         lyrics_btn,
         lyrics_btn_label: lyrics_label,
+        import_lyrics_btn,
         lyrics_panel_revealer,
         lyrics_scroll,
         lyrics_list,
@@ -660,7 +693,9 @@ pub fn build(app: &gtk::Application) {
         lyric_pad_bottom,
         lyrics_open: Cell::new(false),
         settings_window: RefCell::new(None),
+        restore_window: RefCell::new(None),
         help_window: RefCell::new(None),
+        tray_lang_tx: RefCell::new(None),
         lyric_scroll_gen: Rc::new(Cell::new(0)),
         lyrics: RefCell::new(Vec::new()),
         lyric_index: Cell::new(usize::MAX),
@@ -741,16 +776,22 @@ pub fn build(app: &gtk::Application) {
 }
 
 fn show_help_dialog(ui: &Rc<Ui>) {
-    if let Some(window) = ui.help_window.borrow().as_ref() {
-        window.present();
-        return;
+    // 帮助内容随语言变化：每次都按当前语言重建，避免复用旧语言的窗口。
+    let old_window = ui.help_window.borrow_mut().take();
+    if let Some(window) = old_window {
+        window.close();
     }
 
     let lang = ui.library_state.lang.get();
+    let parent: gtk::Window = ui
+        .settings_window
+        .borrow()
+        .clone()
+        .unwrap_or_else(|| ui.window.clone().upcast());
     let dialog = gtk::Window::builder()
-        .transient_for(&ui.window)
+        .transient_for(&parent)
         .modal(true)
-        .title(lang.t("使用帮助", "Help"))
+        .title(i18n::t(lang, Key::Help))
         .default_width(580)
         .build();
     dialog.add_css_class("help-dialog");
@@ -759,32 +800,19 @@ fn show_help_dialog(ui: &Rc<Ui>) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
     content.add_css_class("help-content");
 
-    let title = gtk::Label::new(Some(lang.t("RustMusic 使用帮助", "RustMusic Help")));
+    let title = gtk::Label::new(Some(i18n::t(lang, Key::HelpHeading)));
     title.add_css_class("help-title");
     title.set_xalign(0.0);
 
     let body = gtk::Label::new(None);
-    body.set_markup(lang.t(
-        "<b>导入音乐</b>\n点击右上角「导入文件夹」选择音乐目录。\n\n\
-         <b>播放</b>\n双击歌曲播放；空格播放 / 暂停；← / → 快退 / 快进 5 秒；↑ / ↓ 调节音量；Ctrl+F 搜索。\n\n\
-         <b>歌词</b>\n点击播放栏「词」按钮打开滚动歌词，支持内嵌歌词和同名 .lrc。\n\n\
-         <b>收藏与删除</b>\n歌曲右侧星标收藏；顶栏「收藏夹」只看收藏；垃圾桶可以移除或删除文件。\n\n\
-         <b>后台播放</b>\n最小化窗口后音乐继续播放；关闭窗口或按 Ctrl+Q 会退出程序。\n\n\
-         <b>倍速</b>\n点击播放栏的速度按钮循环切换。",
-        "<b>Import</b>\nUse “Import Folder” in the top-right to choose a music folder.\n\n\
-         <b>Playback</b>\nDouble-click a song to play; Space to play/pause; ←/→ to seek 5 seconds; ↑/↓ to change volume; Ctrl+F to search.\n\n\
-         <b>Lyrics</b>\nClick “LRC” in the player bar to show scrolling lyrics. Embedded lyrics and sidecar .lrc files are supported.\n\n\
-         <b>Favorites & delete</b>\nStar a song to favorite it; “Favorites” filters the list; the trash button removes it from the list or deletes the file.\n\n\
-         <b>Background</b>\nMinimize the window to keep playing; close the window or press Ctrl+Q to quit.\n\n\
-         <b>Speed</b>\nClick the speed button to cycle through playback speeds.",
-    ));
+    body.set_markup(i18n::help_body(lang));
     body.set_wrap(true);
     body.set_xalign(0.0);
     body.add_css_class("help-body");
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     actions.set_halign(gtk::Align::End);
-    let ok = gtk::Button::with_label(lang.t("知道了", "Got it"));
+    let ok = gtk::Button::with_label(i18n::t(lang, Key::GotIt));
     ok.add_css_class("suggested-action");
     ok.add_css_class("help-action");
     actions.append(&ok);
@@ -824,7 +852,7 @@ fn show_settings_dialog(ui: &Rc<Ui>) {
     let dialog = gtk::Window::builder()
         .transient_for(&ui.window)
         .modal(true)
-        .title(lang.t("设置", "Settings"))
+        .title(i18n::t(lang, Key::SettingsTitle))
         .default_width(460)
         .build();
     dialog.add_css_class("settings-dialog");
@@ -833,27 +861,65 @@ fn show_settings_dialog(ui: &Rc<Ui>) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.add_css_class("settings-content");
 
-    let lang_section = gtk::Label::new(Some(lang.t("语言", "Language")));
+    let lang_section = gtk::Label::new(Some(i18n::t(lang, Key::Language)));
     lang_section.add_css_class("settings-section");
     lang_section.set_xalign(0.0);
 
-    let lang_label = gtk::Label::new(Some(lang.t("界面语言", "Interface language")));
-    let lang_dropdown = gtk::DropDown::from_strings(&["中文", "English"]);
-    lang_dropdown.set_selected(if lang == Lang::Zh { 0 } else { 1 });
+    let lang_label = gtk::Label::new(Some(i18n::t(lang, Key::InterfaceLanguage)));
+    let lang_names: Vec<&str> = Lang::ALL.iter().map(|lang| lang.native_name()).collect();
+    let lang_dropdown = gtk::DropDown::from_strings(&lang_names);
+    lang_dropdown.set_selected(lang.index());
     lang_dropdown.set_width_request(140);
     lang_dropdown.set_halign(gtk::Align::End);
 
-    let help_label = gtk::Label::new(Some(lang.t("使用帮助", "Help")));
-    let help_open_btn = gtk::Button::with_label(lang.t("打开帮助", "Open Help"));
+    let help_label = gtk::Label::new(Some(i18n::t(lang, Key::Help)));
+    let help_open_btn = gtk::Button::with_label(i18n::t(lang, Key::OpenHelp));
 
-    let about = gtk::Label::new(Some(lang.t(
-        "RustMusic 0.1.1",
-        "RustMusic 0.1.1",
-    )));
+    let spatial = ui.library_state.spatial.get();
+    let spatial_section = gtk::Label::new(Some(i18n::t(lang, Key::SpatialSection)));
+    spatial_section.add_css_class("settings-section");
+    spatial_section.set_xalign(0.0);
+
+    let speed_label = gtk::Label::new(Some(i18n::t(lang, Key::SpatialSpeed)));
+    let speed_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.02, 0.30, 0.01);
+    speed_scale.set_value(f64::from(spatial.speed));
+    speed_scale.set_digits(2);
+    speed_scale.set_draw_value(true);
+    speed_scale.set_value_pos(gtk::PositionType::Right);
+    speed_scale.set_width_request(190);
+    speed_scale.add_css_class("spatial-scale");
+
+    let width_label = gtk::Label::new(Some(i18n::t(lang, Key::SpatialWidth)));
+    let width_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    width_scale.set_value(f64::from(spatial.width * 100.0));
+    width_scale.set_digits(0);
+    width_scale.set_draw_value(true);
+    width_scale.set_value_pos(gtk::PositionType::Right);
+    width_scale.set_width_request(190);
+    width_scale.add_css_class("spatial-scale");
+
+    let reverb_label = gtk::Label::new(Some(i18n::t(lang, Key::SpatialReverb)));
+    let reverb_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    reverb_scale.set_value(f64::from(spatial.reverb * 100.0));
+    reverb_scale.set_digits(0);
+    reverb_scale.set_draw_value(true);
+    reverb_scale.set_value_pos(gtk::PositionType::Right);
+    reverb_scale.set_width_request(190);
+    reverb_scale.add_css_class("spatial-scale");
+
+    let spatial_hint = gtk::Label::new(Some(i18n::t(lang, Key::SpatialHint)));
+    spatial_hint.add_css_class("settings-about");
+    spatial_hint.set_xalign(0.0);
+    spatial_hint.set_wrap(true);
+
+    let restore_label = gtk::Label::new(Some(i18n::t(lang, Key::RestoreRemoved)));
+    let restore_btn = gtk::Button::with_label(i18n::t(lang, Key::ViewList));
+
+    let about = gtk::Label::new(Some(i18n::t(lang, Key::About)));
     about.add_css_class("settings-about");
     about.set_xalign(0.0);
 
-    let done = gtk::Button::with_label(lang.t("完成", "Done"));
+    let done = gtk::Button::with_label(i18n::t(lang, Key::Done));
     done.add_css_class("suggested-action");
     done.add_css_class("help-action");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -863,6 +929,13 @@ fn show_settings_dialog(ui: &Rc<Ui>) {
     content.append(&lang_section);
     content.append(&settings_row(&lang_label, &lang_dropdown));
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&spatial_section);
+    content.append(&settings_row(&speed_label, &speed_scale));
+    content.append(&settings_row(&width_label, &width_scale));
+    content.append(&settings_row(&reverb_label, &reverb_scale));
+    content.append(&spatial_hint);
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&settings_row(&restore_label, &restore_btn));
     content.append(&settings_row(&help_label, &help_open_btn));
     content.append(&about);
     content.append(&actions);
@@ -875,39 +948,84 @@ fn show_settings_dialog(ui: &Rc<Ui>) {
         let lang_label = lang_label.clone();
         let help_label = help_label.clone();
         let help_open_btn = help_open_btn.clone();
+        let spatial_section = spatial_section.clone();
+        let speed_label = speed_label.clone();
+        let width_label = width_label.clone();
+        let reverb_label = reverb_label.clone();
+        let spatial_hint = spatial_hint.clone();
+        let restore_label = restore_label.clone();
+        let restore_btn = restore_btn.clone();
         let about = about.clone();
         let done = done.clone();
-        let ui = ui.clone();
         Rc::new(move |lang: Lang| {
-            dialog.set_title(Some(lang.t("设置", "Settings")));
-            lang_section.set_label(lang.t("语言", "Language"));
-            lang_label.set_label(lang.t("界面语言", "Interface language"));
-            help_label.set_label(lang.t("使用帮助", "Help"));
-            help_open_btn.set_label(lang.t("打开帮助", "Open Help"));
-            about.set_label(lang.t(
-                "RustMusic 0.1.1 · 纯 Rust + GTK4",
-                "RustMusic 0.1.1 · Pure Rust + GTK4",
-            ));
-            done.set_label(lang.t("完成", "Done"));
-            ui.apply_language();
+            dialog.set_title(Some(i18n::t(lang, Key::SettingsTitle)));
+            lang_section.set_label(i18n::t(lang, Key::Language));
+            lang_label.set_label(i18n::t(lang, Key::InterfaceLanguage));
+            help_label.set_label(i18n::t(lang, Key::Help));
+            help_open_btn.set_label(i18n::t(lang, Key::OpenHelp));
+            spatial_section.set_label(i18n::t(lang, Key::SpatialSection));
+            speed_label.set_label(i18n::t(lang, Key::SpatialSpeed));
+            width_label.set_label(i18n::t(lang, Key::SpatialWidth));
+            reverb_label.set_label(i18n::t(lang, Key::SpatialReverb));
+            spatial_hint.set_label(i18n::t(lang, Key::SpatialHint));
+            restore_label.set_label(i18n::t(lang, Key::RestoreRemoved));
+            restore_btn.set_label(i18n::t(lang, Key::ViewList));
+            about.set_label(i18n::t(lang, Key::About));
+            done.set_label(i18n::t(lang, Key::Done));
         })
     };
+
+    {
+        let ui_restore = ui.clone();
+        restore_btn.connect_clicked(move |_| {
+            show_restore_dialog(&ui_restore);
+        });
+    }
+
+    {
+        let state = ui.library_state.clone();
+        let ui_save = ui.clone();
+        speed_scale.connect_value_changed(move |scale| {
+            let mut spatial = state.spatial.get();
+            spatial.speed = scale.value() as f32;
+            state.spatial.set(spatial);
+            ui_save.save_state();
+        });
+    }
+    {
+        let state = ui.library_state.clone();
+        let ui_save = ui.clone();
+        width_scale.connect_value_changed(move |scale| {
+            let mut spatial = state.spatial.get();
+            spatial.width = (scale.value() / 100.0) as f32;
+            state.spatial.set(spatial);
+            ui_save.save_state();
+        });
+    }
+    {
+        let state = ui.library_state.clone();
+        let ui_save = ui.clone();
+        reverb_scale.connect_value_changed(move |scale| {
+            let mut spatial = state.spatial.get();
+            spatial.reverb = (scale.value() / 100.0) as f32;
+            state.spatial.set(spatial);
+            ui_save.save_state();
+        });
+    }
 
     {
         let ui_lang = ui.clone();
         let refresh = refresh.clone();
         lang_dropdown.connect_selected_notify(move |dropdown| {
-            let target = if dropdown.selected() == 0 {
-                Lang::Zh
-            } else {
-                Lang::En
-            };
+            let target = Lang::from_index(dropdown.selected());
             if target == ui_lang.library_state.lang.get() {
                 return;
             }
             ui_lang.library_state.lang.set(target);
             ui_lang.save_state();
             refresh(target);
+            ui_lang.apply_language();
+            ui_lang.sync_language(target);
         });
     }
     {
@@ -931,6 +1049,172 @@ fn show_settings_dialog(ui: &Rc<Ui>) {
     let ui_destroy = ui.clone();
     dialog.connect_destroy(move |_| {
         *ui_destroy.settings_window.borrow_mut() = None;
+    });
+
+    dialog.present();
+}
+
+/// 单独窗口列出已移除的歌曲，可逐首恢复到资源库。
+fn show_restore_dialog(ui: &Rc<Ui>) {
+    if let Some(window) = ui.restore_window.borrow().as_ref() {
+        window.present();
+        return;
+    }
+
+    let lang = ui.library_state.lang.get();
+    let parent: gtk::Window = ui
+        .settings_window
+        .borrow()
+        .clone()
+        .unwrap_or_else(|| ui.window.clone().upcast());
+    let dialog = gtk::Window::builder()
+        .transient_for(&parent)
+        .modal(true)
+        .title(i18n::t(lang, Key::RemovedSongs))
+        .default_width(520)
+        .build();
+    dialog.add_css_class("dialog-window");
+    dialog.add_css_class("restore-dialog");
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.add_css_class("restore-content");
+
+    let title = gtk::Label::new(Some(i18n::t(lang, Key::RemovedSongs)));
+    title.add_css_class("dialog-title");
+    title.set_xalign(0.0);
+
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    list.add_css_class("restore-list");
+
+    let empty = gtk::Label::new(Some(i18n::t(lang, Key::NoRemovedSongs)));
+    empty.add_css_class("removed-empty");
+
+    // 被移除的歌曲仍在扫描结果中，只是被过滤器隐藏；找不到时退回文件名。
+    let removed = ui.library_state.removed.borrow().clone();
+    let mut seen = HashSet::new();
+    let mut entries: Vec<(PathBuf, Option<Rc<Track>>)> = Vec::new();
+    for index in 0..ui.store.n_items() {
+        let Some(obj) = ui.store.item(index) else {
+            continue;
+        };
+        let Some(boxed) = obj.downcast_ref::<glib::BoxedAnyObject>() else {
+            continue;
+        };
+        let track = boxed.borrow::<Rc<Track>>().clone();
+        if removed.contains(&track.path) {
+            seen.insert(track.path.clone());
+            entries.push((track.path.clone(), Some(track)));
+        }
+    }
+    let mut missing: Vec<PathBuf> = removed
+        .iter()
+        .filter(|path| !seen.contains(*path))
+        .cloned()
+        .collect();
+    missing.sort();
+    entries.extend(missing.into_iter().map(|path| (path, None)));
+
+    if entries.is_empty() {
+        list.append(&empty);
+    } else {
+        for (path, track) in entries {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.add_css_class("track-row");
+
+            let info = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            info.set_hexpand(true);
+            info.set_valign(gtk::Align::Center);
+
+            let title_text = track
+                .as_ref()
+                .map(|track| track.title.clone())
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .map(|stem| stem.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string())
+                });
+            let sub_text = track
+                .as_ref()
+                .map(|track| track.subtitle())
+                .unwrap_or_else(|| path.display().to_string());
+
+            let name = gtk::Label::new(Some(&title_text));
+            name.set_xalign(0.0);
+            name.set_ellipsize(pango::EllipsizeMode::End);
+            name.set_single_line_mode(true);
+            name.add_css_class("track-title");
+
+            let sub = gtk::Label::new(Some(&sub_text));
+            sub.set_xalign(0.0);
+            sub.set_ellipsize(pango::EllipsizeMode::Middle);
+            sub.set_single_line_mode(true);
+            sub.add_css_class("track-subtitle");
+
+            info.append(&name);
+            info.append(&sub);
+
+            let restore = gtk::Button::with_label(i18n::t(lang, Key::Restore));
+            restore.add_css_class("restore-row-button");
+            restore.set_valign(gtk::Align::Center);
+
+            {
+                let ui_restore = ui.clone();
+                let list = list.clone();
+                let row = row.clone();
+                let empty = empty.clone();
+                restore.connect_clicked(move |_| {
+                    ui_restore.library_state.removed.borrow_mut().remove(&path);
+                    ui_restore.save_state();
+                    ui_restore.filter.changed(gtk::FilterChange::Different);
+                    list.remove(&row);
+                    if list.first_child().is_none() {
+                        list.append(&empty);
+                    }
+                });
+            }
+
+            row.append(&info);
+            row.append(&restore);
+            list.append(&row);
+        }
+    }
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .max_content_height(380)
+        .propagate_natural_height(true)
+        .child(&list)
+        .build();
+    scroll.add_css_class("restore-scroll");
+
+    let done = gtk::Button::with_label(i18n::t(lang, Key::Done));
+    done.add_css_class("suggested-action");
+    done.add_css_class("help-action");
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    actions.set_halign(gtk::Align::End);
+    actions.append(&done);
+
+    content.append(&title);
+    content.append(&scroll);
+    content.append(&actions);
+    dialog.set_child(Some(&content));
+    *ui.restore_window.borrow_mut() = Some(dialog.clone());
+
+    let dialog_done = dialog.clone();
+    done.connect_clicked(move |_| {
+        dialog_done.close();
+    });
+
+    let ui_close = ui.clone();
+    dialog.connect_close_request(move |_| {
+        *ui_close.restore_window.borrow_mut() = None;
+        glib::Propagation::Proceed
+    });
+
+    let ui_destroy = ui.clone();
+    dialog.connect_destroy(move |_| {
+        *ui_destroy.restore_window.borrow_mut() = None;
     });
 
     dialog.present();
@@ -1010,21 +1294,30 @@ fn build_row(lang: Lang) -> gtk::Box {
     favorite_icon.set_pixel_size(16);
     let favorite_btn = gtk::Button::builder()
         .child(&favorite_icon)
-        .tooltip_text(lang.t("收藏", "Add to favorites"))
+        .tooltip_text(i18n::t(lang, Key::AddFavorite))
         .css_classes(["flat", "row-action", "favorite-button"])
+        .build();
+
+    let spatial_label = gtk::Label::new(Some("3D"));
+    spatial_label.add_css_class("spatial-label");
+    let spatial_btn = gtk::Button::builder()
+        .child(&spatial_label)
+        .tooltip_text(i18n::t(lang, Key::SpatialConvert))
+        .css_classes(["flat", "row-action", "spatial-button"])
         .build();
 
     let delete_icon = gtk::Image::from_icon_name("user-trash-symbolic");
     delete_icon.set_pixel_size(16);
     let delete_btn = gtk::Button::builder()
         .child(&delete_icon)
-        .tooltip_text(lang.t("删除", "Delete"))
+        .tooltip_text(i18n::t(lang, Key::Delete))
         .css_classes(["flat", "row-action", "delete-button"])
         .build();
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     actions.set_valign(gtk::Align::Center);
     actions.append(&favorite_btn);
+    actions.append(&spatial_btn);
     actions.append(&delete_btn);
 
     row.append(&info);
@@ -1041,13 +1334,14 @@ fn row_labels(row: &gtk::Box) -> Option<(gtk::Label, gtk::Label, gtk::Label)> {
     Some((title, subtitle, duration))
 }
 
-fn row_buttons(row: &gtk::Box) -> Option<(gtk::Button, gtk::Button)> {
+fn row_buttons(row: &gtk::Box) -> Option<(gtk::Button, gtk::Button, gtk::Button)> {
     let info = row.first_child()?.downcast::<gtk::Box>().ok()?;
     let duration = info.next_sibling()?.downcast::<gtk::Label>().ok()?;
     let actions = duration.next_sibling()?.downcast::<gtk::Box>().ok()?;
     let favorite = actions.first_child()?.downcast::<gtk::Button>().ok()?;
-    let delete = favorite.next_sibling()?.downcast::<gtk::Button>().ok()?;
-    Some((favorite, delete))
+    let spatial = favorite.next_sibling()?.downcast::<gtk::Button>().ok()?;
+    let delete = spatial.next_sibling()?.downcast::<gtk::Button>().ok()?;
+    Some((favorite, spatial, delete))
 }
 
 fn update_favorite_button(button: &gtk::Button, favorite: bool, lang: Lang) {
@@ -1067,9 +1361,9 @@ fn update_favorite_button(button: &gtk::Button, favorite: bool, lang: Lang) {
         button.remove_css_class("favorite-active");
     }
     button.set_tooltip_text(Some(if favorite {
-        lang.t("取消收藏", "Remove from favorites")
+        i18n::t(lang, Key::RemoveFavorite)
     } else {
-        lang.t("收藏", "Add to favorites")
+        i18n::t(lang, Key::AddFavorite)
     }));
 }
 
@@ -1077,14 +1371,15 @@ fn delete_track(
     track: Rc<Track>,
     parent: Option<gtk::Window>,
     state: Rc<LibraryState>,
+    store: gio::ListStore,
     filter: gtk::CustomFilter,
 ) {
     let lang = state.lang.get();
     let dialog = gtk::Window::builder()
-        .title(lang.t("删除音乐", "Delete music"))
+        .title(i18n::t(lang, Key::DeleteMusic))
         .modal(true)
         .resizable(false)
-        .default_width(460)
+        .default_width(480)
         .build();
     if let Some(parent) = parent.as_ref() {
         dialog.set_transient_for(Some(parent));
@@ -1095,7 +1390,7 @@ fn delete_track(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.add_css_class("delete-content");
 
-    let title = gtk::Label::new(Some(lang.t("删除音乐", "Delete music")));
+    let title = gtk::Label::new(Some(i18n::t(lang, Key::DeleteMusic)));
     title.add_css_class("dialog-title");
     title.set_xalign(0.0);
 
@@ -1109,10 +1404,7 @@ fn delete_track(
     track_sub.set_xalign(0.0);
     track_sub.set_ellipsize(pango::EllipsizeMode::End);
 
-    let body = gtk::Label::new(Some(lang.t(
-        "从列表移除不会删除文件；删除文件会永久删除磁盘上的音乐。",
-        "Removing from the list keeps the file; deleting the file removes it from disk.",
-    )));
+    let body = gtk::Label::new(Some(i18n::t(lang, Key::DeleteMusicHint)));
     body.add_css_class("delete-body");
     body.set_wrap(true);
     body.set_xalign(0.0);
@@ -1126,16 +1418,15 @@ fn delete_track(
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.set_halign(gtk::Align::End);
     actions.set_margin_top(10);
-    let cancel = gtk::Button::with_label(lang.t("取消", "Cancel"));
+    let cancel = gtk::Button::with_label(i18n::t(lang, Key::Cancel));
     cancel.add_css_class("flat");
-    let remove = gtk::Button::with_label(lang.t("从列表移除", "Remove from list"));
-    remove.add_css_class("delete-remove");
-    let delete = gtk::Button::with_label(lang.t("删除文件", "Delete file"));
-    delete.add_css_class("destructive-action");
-    delete.add_css_class("delete-confirm");
+    let remove = gtk::Button::with_label(i18n::t(lang, Key::RemoveFromList));
+    remove.add_css_class("flat");
+    let delete_file = gtk::Button::with_label(i18n::t(lang, Key::DeleteFile));
+    delete_file.add_css_class("delete-file");
     actions.append(&cancel);
     actions.append(&remove);
-    actions.append(&delete);
+    actions.append(&delete_file);
 
     content.append(&title);
     content.append(&track_title);
@@ -1162,28 +1453,288 @@ fn delete_track(
             dialog.close();
         });
     }
+
     {
         let state = state.clone();
         let filter = filter.clone();
         let dialog = dialog.clone();
-        let error = error.clone();
+        let store = store.clone();
         let path = track.path.clone();
-        delete.connect_clicked(move |_| {
-            if let Err(err) = fs::remove_file(&path) {
-                error.set_label(&format!(
-                    "{}\n{}",
-                    lang.t("删除文件失败：", "Failed to delete file:"),
+        let error = error.clone();
+        delete_file.connect_clicked(move |_| match fs::remove_file(&path) {
+            Ok(()) => {
+                state.removed.borrow_mut().remove(&path);
+                state.favorites.borrow_mut().remove(&path);
+                state.lyrics.borrow_mut().remove(&path);
+                remove_track_from_store(&store, &path);
+                filter.changed(gtk::FilterChange::Different);
+                dialog.close();
+            }
+            Err(err) => {
+                error.set_text(&format!(
+                    "{}: {}",
+                    i18n::t(lang, Key::DeleteFileFailed),
                     err
                 ));
                 error.set_visible(true);
-                return;
             }
-            state.removed.borrow_mut().insert(path.clone());
-            state.favorites.borrow_mut().remove(&path);
-            filter.changed(gtk::FilterChange::Different);
-            dialog.close();
         });
     }
+
+    dialog.present();
+}
+
+/// 用 ffmpeg 为单曲生成 3D 空间版本，输出到原目录的 `原名-3d.mp3`。
+fn convert_spatial(
+    track: Rc<Track>,
+    parent: Option<gtk::Window>,
+    state: Rc<LibraryState>,
+    store: gio::ListStore,
+    filter: gtk::CustomFilter,
+) {
+    let lang = state.lang.get();
+    let Some(dir) = track.path.parent() else {
+        return;
+    };
+    let stem = track
+        .path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "track".to_string());
+    let output = dir.join(format!("{stem}-3d.mp3"));
+
+    let dialog = gtk::Window::builder()
+        .title(i18n::t(lang, Key::SpatialGenerating))
+        .modal(true)
+        .resizable(false)
+        .default_width(420)
+        .build();
+    if let Some(parent) = parent.as_ref() {
+        dialog.set_transient_for(Some(parent));
+    }
+    dialog.add_css_class("dialog-window");
+    dialog.add_css_class("spatial-dialog");
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.add_css_class("delete-content");
+
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(30, 30);
+    spinner.set_spinning(true);
+    spinner.set_halign(gtk::Align::Center);
+
+    let title = gtk::Label::new(Some(i18n::t(lang, Key::SpatialGenerating)));
+    title.add_css_class("dialog-title");
+    title.set_halign(gtk::Align::Center);
+    title.set_wrap(true);
+
+    let name = gtk::Label::new(Some(&output.display().to_string()));
+    name.add_css_class("delete-track-sub");
+    name.set_halign(gtk::Align::Center);
+    name.set_ellipsize(pango::EllipsizeMode::Middle);
+
+    content.append(&spinner);
+    content.append(&title);
+    content.append(&name);
+    dialog.set_child(Some(&content));
+    dialog.present();
+
+    let (tx, rx) = mpsc::channel();
+    let settings = state.spatial.get();
+    let source = track.path.clone();
+    let target = output.clone();
+    let title = track.title.clone();
+    std::thread::spawn(move || {
+        let result = run_spatial_ffmpeg(&source, &target, settings, lang, &title);
+        let _ = tx.send(result);
+    });
+
+    let state_done = state.clone();
+    let store_done = store.clone();
+    let filter_done = filter.clone();
+    glib::timeout_add_local(Duration::from_millis(120), move || match rx.try_recv() {
+        Ok(result) => {
+            dialog.close();
+            let lang = state_done.lang.get();
+            match result {
+                Ok(()) => {
+                    let track = library::read_track(&output);
+                    upsert_track(&store_done, track);
+                    filter_done.changed(gtk::FilterChange::Different);
+                    show_spatial_result(
+                        parent.as_ref(),
+                        lang,
+                        true,
+                        &format!("{}{}", i18n::t(lang, Key::FileLabel), output.display()),
+                    );
+                }
+                Err(error) => show_spatial_result(parent.as_ref(), lang, false, &error),
+            }
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            dialog.close();
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// 按资源库排序插入歌曲；同一路径已存在时先移除旧条目。
+fn upsert_track(store: &gio::ListStore, track: Track) {
+    let path = track.path.clone();
+    remove_track_from_store(store, &path);
+
+    let key = track.sort_key();
+    let mut position = store.n_items();
+    for index in 0..store.n_items() {
+        let Some(obj) = store.item(index) else {
+            continue;
+        };
+        let Some(boxed) = obj.downcast_ref::<glib::BoxedAnyObject>() else {
+            continue;
+        };
+        if boxed.borrow::<Rc<Track>>().sort_key() > key {
+            position = index;
+            break;
+        }
+    }
+    store.insert(position, &glib::BoxedAnyObject::new(Rc::new(track)));
+}
+
+fn remove_track_from_store(store: &gio::ListStore, path: &Path) {
+    for index in 0..store.n_items() {
+        let Some(obj) = store.item(index) else {
+            continue;
+        };
+        let Some(boxed) = obj.downcast_ref::<glib::BoxedAnyObject>() else {
+            continue;
+        };
+        if boxed.borrow::<Rc<Track>>().path == path {
+            store.remove(index);
+            return;
+        }
+    }
+}
+
+fn run_spatial_ffmpeg(
+    src: &Path,
+    dst: &Path,
+    settings: SpatialSettings,
+    lang: Lang,
+    title: &str,
+) -> Result<(), String> {
+    let filter = spatial_filter(settings);
+    let metadata = format!("title={title} (3D)");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(src)
+        .args([
+            "-vn",
+            "-map_metadata",
+            "0",
+            "-af",
+            &filter,
+            "-ac",
+            "2",
+            "-b:a",
+            "320k",
+            "-metadata",
+            &metadata,
+        ])
+        .arg(dst)
+        .output()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                i18n::t(lang, Key::FfmpegMissing).to_string()
+            } else {
+                err.to_string()
+            }
+        })?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        Err(if message.is_empty() {
+            format!("ffmpeg: {}", output.status)
+        } else {
+            message.to_string()
+        })
+    }
+}
+
+fn spatial_filter(settings: SpatialSettings) -> String {
+    let speed = settings.speed.clamp(0.02, 0.3);
+    let width = settings.width.clamp(0.0, 1.0);
+    let reverb = settings.reverb.clamp(0.0, 1.0);
+
+    // apulsator 让声像绕头旋转，extrastereo 拉宽声道差异，aecho 模拟空间反射。
+    let amount = 0.35 + width * 0.65;
+    let spread = 1.0 + width;
+    let mut chain = format!(
+        "aformat=channel_layouts=stereo,apulsator=hz={speed:.3}:amount={amount:.2}:mode=sine,extrastereo=m={spread:.2}"
+    );
+    if reverb > 0.01 {
+        let decay1 = 0.12 + reverb * 0.33;
+        let decay2 = 0.08 + reverb * 0.22;
+        chain.push_str(&format!(",aecho=0.8:0.9:60|120:{decay1:.2}|{decay2:.2}"));
+    }
+    chain
+}
+
+fn show_spatial_result(parent: Option<&gtk::Window>, lang: Lang, success: bool, detail: &str) {
+    let title_text = i18n::t(
+        lang,
+        if success {
+            Key::SpatialDone
+        } else {
+            Key::SpatialFailed
+        },
+    );
+    let dialog = gtk::Window::builder()
+        .title(title_text)
+        .modal(true)
+        .resizable(false)
+        .default_width(480)
+        .build();
+    if let Some(parent) = parent {
+        dialog.set_transient_for(Some(parent));
+    }
+    dialog.add_css_class("dialog-window");
+    dialog.add_css_class("spatial-dialog");
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.add_css_class("delete-content");
+
+    let title = gtk::Label::new(Some(title_text));
+    title.add_css_class("dialog-title");
+    title.set_xalign(0.0);
+
+    let body = gtk::Label::new(Some(detail));
+    body.add_css_class("delete-body");
+    body.set_wrap(true);
+    body.set_xalign(0.0);
+    body.set_selectable(true);
+
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    actions.set_halign(gtk::Align::End);
+    let ok = gtk::Button::with_label(i18n::t(lang, Key::GotIt));
+    ok.add_css_class("suggested-action");
+    ok.add_css_class("help-action");
+    actions.append(&ok);
+
+    content.append(&title);
+    content.append(&body);
+    content.append(&actions);
+    dialog.set_child(Some(&content));
+
+    let dialog_ok = dialog.clone();
+    ok.connect_clicked(move |_| {
+        dialog_ok.close();
+    });
 
     dialog.present();
 }
@@ -1226,6 +1777,7 @@ struct Ui {
     lyric_revealer: gtk::Revealer,
     lyrics_btn: gtk::Button,
     lyrics_btn_label: gtk::Label,
+    import_lyrics_btn: gtk::Button,
     lyrics_panel_revealer: gtk::Revealer,
     lyrics_scroll: gtk::ScrolledWindow,
     lyrics_list: gtk::Box,
@@ -1234,7 +1786,10 @@ struct Ui {
     lyric_pad_bottom: gtk::Box,
     lyrics_open: Cell<bool>,
     settings_window: RefCell<Option<gtk::Window>>,
+    restore_window: RefCell<Option<gtk::Window>>,
     help_window: RefCell<Option<gtk::Window>>,
+    /// 通知后台托盘线程刷新菜单语言
+    tray_lang_tx: RefCell<Option<mpsc::Sender<Lang>>>,
     lyric_scroll_gen: Rc<Cell<u64>>,
     lyrics: RefCell<Vec<LyricLine>>,
     lyric_index: Cell<usize>,
@@ -1321,6 +1876,10 @@ impl Ui {
                 btn.remove_css_class("mode-active");
             }
         });
+
+        let ui = self.clone();
+        self.import_lyrics_btn
+            .connect_clicked(move |_| ui.import_lyrics());
 
         let ui = self.clone();
         self.seek.connect_value_changed(move |scale| {
@@ -1414,36 +1973,40 @@ impl Ui {
         self.library_state.lang.get()
     }
 
+    /// 语言切换后同步托盘菜单，并关闭旧语言的帮助窗口（下次打开时按新语言重建）。
+    fn sync_language(&self, lang: Lang) {
+        if let Some(tx) = self.tray_lang_tx.borrow().as_ref() {
+            let _ = tx.send(lang);
+        }
+        let old_window = self.help_window.borrow_mut().take();
+        if let Some(window) = old_window {
+            window.close();
+        }
+    }
+
     fn apply_language(&self) {
         let lang = self.lang();
-        self.search.set_placeholder_text(Some(lang.t(
-            "搜索歌曲、艺术家或专辑",
-            "Search songs, artists or albums",
-        )));
+        self.search.set_placeholder_text(Some(i18n::t(lang, Key::SearchPlaceholder)));
         self.settings_btn
-            .set_tooltip_text(Some(lang.t("设置 (Ctrl+,)", "Settings (Ctrl+,)")));
-        self.favorites_label.set_label(lang.t("收藏夹", "Favorites"));
+            .set_tooltip_text(Some(i18n::t(lang, Key::SettingsTooltip)));
+        self.favorites_label.set_label(i18n::t(lang, Key::Favorites));
         self.favorites_btn
-            .set_tooltip_text(Some(lang.t("只看收藏的歌曲", "Show favorites only")));
-        self.import_label.set_label(lang.t("导入文件夹", "Import Folder"));
-        self.import_btn.set_tooltip_text(Some(lang.t(
-            "扫描一个文件夹并导入其中的音乐",
-            "Scan a folder and import its music",
-        )));
+            .set_tooltip_text(Some(i18n::t(lang, Key::FavoritesHint)));
+        self.import_label.set_label(i18n::t(lang, Key::ImportFolder));
+        self.import_btn.set_tooltip_text(Some(i18n::t(lang, Key::ImportHint)));
         self.pick_btn
-            .set_label(lang.t("选择音乐文件夹", "Choose Music Folder"));
+            .set_label(i18n::t(lang, Key::ChooseFolder));
         self.prev_btn
-            .set_tooltip_text(Some(lang.t("上一首", "Previous")));
+            .set_tooltip_text(Some(i18n::t(lang, Key::Previous)));
         self.play_btn
-            .set_tooltip_text(Some(lang.t("播放 / 暂停", "Play / Pause")));
-        self.next_btn.set_tooltip_text(Some(lang.t("下一首", "Next")));
-        self.lyrics_btn.set_tooltip_text(Some(lang.t(
-            "显示 / 隐藏滚动歌词",
-            "Show / hide scrolling lyrics",
-        )));
-        self.lyrics_btn_label.set_label(lang.t("词", "LRC"));
+            .set_tooltip_text(Some(i18n::t(lang, Key::PlayPause)));
+        self.next_btn.set_tooltip_text(Some(i18n::t(lang, Key::Next)));
+        self.lyrics_btn.set_tooltip_text(Some(i18n::t(lang, Key::LyricsHint)));
+        self.lyrics_btn_label.set_label(i18n::t(lang, Key::Lyrics));
+        self.import_lyrics_btn
+            .set_label(i18n::t(lang, Key::ImportLyrics));
         self.volume
-            .set_tooltip_text(Some(lang.t("音量", "Volume")));
+            .set_tooltip_text(Some(i18n::t(lang, Key::Volume)));
 
         self.update_mode_buttons();
         self.update_volume_icon(self.volume.value());
@@ -1458,11 +2021,8 @@ impl Ui {
             && self.now_playing_path.borrow().is_none()
         {
             self.now_title
-                .set_label(lang.t("未在播放", "Nothing playing"));
-            self.now_artist.set_label(lang.t(
-                "选择一首歌曲开始播放",
-                "Pick a song to start playing",
-            ));
+                .set_label(i18n::t(lang, Key::NothingPlaying));
+            self.now_artist.set_label(i18n::t(lang, Key::PickSong));
         }
     }
 
@@ -1470,27 +2030,21 @@ impl Ui {
         let lang = self.lang();
         match self.empty_kind.get() {
             EmptyKind::Welcome => {
-                self.empty_title.set_label(lang.t("还没有音乐", "No music yet"));
-                self.empty_sub.set_label(lang.t(
-                    "点击右上角「导入文件夹」，或直接选择音乐目录",
-                    "Use “Import Folder” in the top-right, or choose a music folder",
-                ));
+                self.empty_title.set_label(i18n::t(lang, Key::NoMusicYet));
+                self.empty_sub.set_label(i18n::t(lang, Key::NoMusicHint));
             }
             EmptyKind::NoMusic => {
                 self.empty_title
-                    .set_label(lang.t("没有找到可播放的音乐", "No playable music found"));
+                    .set_label(i18n::t(lang, Key::NoPlayable));
                 self.empty_sub.set_label(&format!(
                     "{}{}",
-                    lang.t("已扫描：", "Scanned: "),
+                    i18n::t(lang, Key::Scanned),
                     self.empty_folder.borrow()
                 ));
             }
             EmptyKind::ScanFailed => {
-                self.empty_title.set_label(lang.t("扫描失败", "Scan failed"));
-                self.empty_sub.set_label(lang.t(
-                    "无法读取该文件夹，请重试",
-                    "Could not read this folder. Please try again.",
-                ));
+                self.empty_title.set_label(i18n::t(lang, Key::ScanFailed));
+                self.empty_sub.set_label(i18n::t(lang, Key::ScanFailedHint));
             }
         }
     }
@@ -1500,7 +2054,7 @@ impl Ui {
             return;
         }
         self.loading_title
-            .set_label(self.lang().t("正在扫描音乐…", "Scanning music…"));
+            .set_label(i18n::t(self.lang(), Key::Scanning));
         if let Some(folder) = self.last_folder.borrow().as_ref() {
             self.loading_sub.set_label(&folder.display().to_string());
         }
@@ -1511,9 +2065,9 @@ impl Ui {
         let label = format_speed(SPEEDS[self.speed_index.get()]);
         self.speed_btn.set_tooltip_text(Some(&format!(
             "{}{}{}",
-            lang.t("播放速度：", "Speed: "),
+            i18n::t(lang, Key::SpeedPrefix),
             label,
-            lang.t("（点击切换）", " (click to change)")
+            i18n::t(lang, Key::SpeedSuffix)
         )));
     }
 
@@ -1522,9 +2076,10 @@ impl Ui {
         let favorites = self.library_state.favorites.borrow();
         let rows = self.row_map.borrow();
         for (path, row) in rows.iter() {
-            if let Some((favorite, delete)) = row_buttons(row) {
+            if let Some((favorite, spatial, delete)) = row_buttons(row) {
                 update_favorite_button(&favorite, favorites.contains(path), lang);
-                delete.set_tooltip_text(Some(lang.t("删除", "Delete")));
+                spatial.set_tooltip_text(Some(i18n::t(lang, Key::SpatialConvert)));
+                delete.set_tooltip_text(Some(i18n::t(lang, Key::Delete)));
             }
         }
     }
@@ -1564,9 +2119,74 @@ impl Ui {
         self.lyric_pad_bottom.set_size_request(-1, pad);
     }
 
+    fn import_lyrics(self: &Rc<Self>) {
+        let Some(audio) = self.now_playing_path.borrow().clone() else {
+            return;
+        };
+
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("LRC"));
+        filter.add_pattern("*.lrc");
+        filter.add_pattern("*.LRC");
+        filter.add_pattern("*.txt");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+
+        let dialog = gtk::FileDialog::builder()
+            .title(i18n::t(self.lang(), Key::ImportLyrics))
+            .modal(true)
+            .filters(&filters)
+            .build();
+
+        let ui = self.clone();
+        dialog.open(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                let Ok(file) = result else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+
+                // 先确认能解析出歌词，避免保存无效映射
+                let valid = read_text_auto(&path)
+                    .map(|text| !parse_lyrics_text(&text).is_empty())
+                    .unwrap_or(false);
+                if !valid {
+                    ui.show_error(
+                        i18n::t(ui.lang(), Key::ImportLyricsFailed),
+                        &path.display().to_string(),
+                    );
+                    return;
+                }
+
+                ui.library_state
+                    .lyrics
+                    .borrow_mut()
+                    .insert(audio.clone(), path);
+                ui.save_state();
+
+                let title = ui
+                    .queue
+                    .borrow()
+                    .iter()
+                    .find(|track| track.path == audio)
+                    .map(|track| track.title.clone())
+                    .unwrap_or_default();
+                ui.load_lyrics(&audio, &title);
+                if ui.lyrics_open.get() {
+                    ui.update_lyric_pads();
+                    ui.scroll_lyrics_to_active();
+                }
+            },
+        );
+    }
+
     fn choose_folder(self: &Rc<Self>) {
         let dialog = gtk::FileDialog::builder()
-            .title(self.lang().t("选择音乐文件夹", "Choose Music Folder"))
+            .title(i18n::t(self.lang(), Key::ChooseFolder))
             .modal(true)
             .build();
         let ui = self.clone();
@@ -1588,11 +2208,15 @@ impl Ui {
         let volume = self.player.borrow().volume();
         let favorites = self.library_state.favorites.borrow().clone();
         let removed = self.library_state.removed.borrow().clone();
+        let lyrics = self.library_state.lyrics.borrow().clone();
+        let spatial = self.library_state.spatial.get();
         save_config(
             folder.as_deref(),
             volume,
             &favorites,
             &removed,
+            &lyrics,
+            spatial,
             self.lang(),
         );
     }
@@ -1604,7 +2228,7 @@ impl Ui {
         self.player.borrow_mut().stop();
         self.reset_player_ui();
         self.loading_title
-            .set_label(self.lang().t("正在扫描音乐…", "Scanning music…"));
+            .set_label(i18n::t(self.lang(), Key::Scanning));
         self.loading_sub.set_label(&folder.display().to_string());
         self.stack.set_visible_child_name(STACK_LOADING);
         self.import_btn.set_sensitive(false);
@@ -1685,11 +2309,8 @@ impl Ui {
         self.rebuild_lyrics_panel();
 
         self.now_title
-            .set_label(self.lang().t("未在播放", "Nothing playing"));
-        self.now_artist.set_label(self.lang().t(
-            "选择一首歌曲开始播放",
-            "Pick a song to start playing",
-        ));
+            .set_label(i18n::t(self.lang(), Key::NothingPlaying));
+        self.now_artist.set_label(i18n::t(self.lang(), Key::PickSong));
         self.elapsed.set_label("0:00");
         self.total.set_label("0:00");
         self.updating_seek.set(true);
@@ -1755,18 +2376,15 @@ impl Ui {
         if let Err(err) = self.player.borrow_mut().play_file(&track.path) {
             let lang = self.lang();
             self.show_error(
-                lang.t("无法播放该文件", "Unable to play this file"),
+                i18n::t(lang, Key::PlayError),
                 &format!(
                     "{}\n\n{}\n\n{}",
                     err,
-                    lang.t("文件：", "File: "),
+                    i18n::t(lang, Key::FileLabel),
                     format!(
                         "{}\n\n{}",
                         track.path.display(),
-                        lang.t(
-                            "应用会优先使用内置解码器，失败时自动调用 ffmpeg。请确认系统已安装 ffmpeg，并且文件没有损坏。",
-                            "The built-in decoder is tried first, then ffmpeg. Make sure ffmpeg is installed and the file is not corrupted."
-                        )
+                        i18n::t(lang, Key::DecoderHint)
                     )
                 ),
             );
@@ -1901,25 +2519,25 @@ impl Ui {
             self.shuffle_btn.remove_css_class("mode-active");
         }
         self.shuffle_btn.set_tooltip_text(Some(if self.shuffle.get() {
-            lang.t("随机播放：开", "Shuffle: on")
+            i18n::t(lang, Key::ShuffleOn)
         } else {
-            lang.t("随机播放：关", "Shuffle: off")
+            i18n::t(lang, Key::ShuffleOff)
         }));
 
         let (icon, tooltip, active) = match self.repeat.get() {
             RepeatMode::Off => (
                 "media-playlist-repeat-symbolic",
-                lang.t("循环播放：关", "Repeat: off"),
+                i18n::t(lang, Key::RepeatOff),
                 false,
             ),
             RepeatMode::All => (
                 "media-playlist-repeat-symbolic",
-                lang.t("列表循环", "Repeat all"),
+                i18n::t(lang, Key::RepeatAll),
                 true,
             ),
             RepeatMode::One => (
                 "media-playlist-repeat-song-symbolic",
-                lang.t("单曲循环", "Repeat one"),
+                i18n::t(lang, Key::RepeatOne),
                 true,
             ),
         };
@@ -1969,9 +2587,9 @@ impl Ui {
         };
         self.volume_icon.set_icon_name(Some(icon));
         self.volume_btn.set_tooltip_text(Some(if value <= 0.5 {
-            self.lang().t("取消静音", "Unmute")
+            i18n::t(self.lang(), Key::Unmute)
         } else {
-            self.lang().t("静音", "Mute")
+            i18n::t(self.lang(), Key::Mute)
         }));
     }
 
@@ -1995,7 +2613,7 @@ impl Ui {
     }
 
     fn load_lyrics(&self, path: &Path, title: &str) {
-        let lines = load_lrc_for_track(path, title);
+        let lines = load_lrc_for_track(path, title, &self.library_state.lyrics.borrow());
         self.lyrics.replace(lines);
         self.lyric_index.set(usize::MAX);
         self.lyric_label.set_text("");
@@ -2065,7 +2683,7 @@ impl Ui {
             self.lyric_pad_top.set_size_request(-1, 0);
             self.lyric_pad_bottom.set_size_request(-1, 0);
             let placeholder =
-                gtk::Label::new(Some(self.lang().t("暂无歌词", "No lyrics")));
+                gtk::Label::new(Some(i18n::t(self.lang(), Key::NoLyrics)));
             placeholder.add_css_class("lyric-placeholder");
             self.lyrics_list.append(&placeholder);
             self.lyrics_list.append(&self.lyric_pad_bottom);
@@ -2270,7 +2888,7 @@ impl Ui {
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         actions.set_halign(gtk::Align::End);
-        let ok = gtk::Button::with_label(self.lang().t("知道了", "Got it"));
+        let ok = gtk::Button::with_label(i18n::t(self.lang(), Key::GotIt));
         ok.add_css_class("suggested-action");
         ok.add_css_class("help-action");
         actions.append(&ok);
@@ -2306,7 +2924,21 @@ fn format_speed(speed: f32) -> String {
     }
 }
 
-fn load_lrc_for_track(audio: &Path, title: &str) -> Vec<LyricLine> {
+fn load_lrc_for_track(
+    audio: &Path,
+    title: &str,
+    mapping: &HashMap<PathBuf, PathBuf>,
+) -> Vec<LyricLine> {
+    // 用户手动导入的歌词优先
+    if let Some(custom) = mapping.get(audio) {
+        if let Some(text) = read_text_auto(custom) {
+            let lines = parse_lyrics_text(&text);
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+    }
+
     if let Some(path) = find_lrc(audio, title) {
         if let Some(text) = read_text_auto(&path) {
             let lines = parse_lyrics_text(&text);
@@ -2598,6 +3230,24 @@ fn load_config() -> SavedState {
             saved.favorites.insert(PathBuf::from(value));
         } else if let Some(value) = line.strip_prefix("removed=") {
             saved.removed.insert(PathBuf::from(value));
+        } else if let Some(value) = line.strip_prefix("lyric=") {
+            if let Some((audio, lrc)) = value.split_once('|') {
+                saved
+                    .lyrics
+                    .insert(PathBuf::from(audio), PathBuf::from(lrc));
+            }
+        } else if let Some(value) = line.strip_prefix("spatial_speed=") {
+            if let Ok(speed) = value.trim().parse::<f32>() {
+                saved.spatial.speed = speed.clamp(0.02, 0.3);
+            }
+        } else if let Some(value) = line.strip_prefix("spatial_width=") {
+            if let Ok(width) = value.trim().parse::<f32>() {
+                saved.spatial.width = width.clamp(0.0, 1.0);
+            }
+        } else if let Some(value) = line.strip_prefix("spatial_reverb=") {
+            if let Ok(reverb) = value.trim().parse::<f32>() {
+                saved.spatial.reverb = reverb.clamp(0.0, 1.0);
+            }
         } else if let Some(value) = line.strip_prefix("lang=") {
             saved.lang = Lang::from_code(value);
         }
@@ -2610,6 +3260,8 @@ fn save_config(
     volume: f32,
     favorites: &HashSet<PathBuf>,
     removed: &HashSet<PathBuf>,
+    lyrics: &HashMap<PathBuf, PathBuf>,
+    spatial: SpatialSettings,
     lang: Lang,
 ) {
     let Some(path) = config_path() else {
@@ -2623,6 +3275,9 @@ fn save_config(
     }
     text.push_str(&format!("volume={:.0}\n", volume * 100.0));
     text.push_str(&format!("lang={}\n", lang.code()));
+    text.push_str(&format!("spatial_speed={:.2}\n", spatial.speed));
+    text.push_str(&format!("spatial_width={:.2}\n", spatial.width));
+    text.push_str(&format!("spatial_reverb={:.2}\n", spatial.reverb));
 
     let mut favorite_paths: Vec<_> = favorites.iter().collect();
     favorite_paths.sort();
@@ -2637,6 +3292,16 @@ fn save_config(
     for path in removed_paths {
         text.push_str("removed=");
         text.push_str(&path.display().to_string());
+        text.push('\n');
+    }
+
+    let mut lyric_pairs: Vec<_> = lyrics.iter().collect();
+    lyric_pairs.sort();
+    for (audio, lrc) in lyric_pairs {
+        text.push_str("lyric=");
+        text.push_str(&audio.display().to_string());
+        text.push('|');
+        text.push_str(&lrc.display().to_string());
         text.push('\n');
     }
 
@@ -2680,7 +3345,7 @@ impl ksni::Tray for RustMusicTray {
         use ksni::menu::StandardItem;
         vec![
             StandardItem {
-                label: self.lang.t("显示 RustMusic", "Show RustMusic").into(),
+                label: i18n::t(self.lang, Key::TrayShow).into(),
                 activate: Box::new(|tray: &mut RustMusicTray| {
                     let token = ksni::current_xdg_activation_token();
                     let _ = tray.tx.send(TrayCommand::Show(token));
@@ -2689,7 +3354,7 @@ impl ksni::Tray for RustMusicTray {
             }
             .into(),
             StandardItem {
-                label: self.lang.t("退出", "Quit").into(),
+                label: i18n::t(self.lang, Key::TrayQuit).into(),
                 activate: Box::new(|tray: &mut RustMusicTray| {
                     let _ = tray.tx.send(TrayCommand::Quit);
                 }),
@@ -2729,15 +3394,22 @@ fn tray_icons() -> Vec<ksni::Icon> {
 
 fn spawn_tray(ui: Rc<Ui>, app: gtk::Application) {
     let (tx, rx) = mpsc::channel::<TrayCommand>();
+    let (lang_tx, lang_rx) = mpsc::channel::<Lang>();
     let icons = tray_icons();
     let lang = ui.lang();
+    *ui.tray_lang_tx.borrow_mut() = Some(lang_tx);
 
     // 托盘注册依赖桌面环境提供的 StatusNotifierWatcher，可能阻塞或超时，
     // 放到后台线程，避免拖慢主界面显示。
     std::thread::spawn(move || {
         let tray = RustMusicTray { tx, icons, lang };
         match tray.spawn() {
-            Ok(handle) => std::mem::forget(handle),
+            // 持有 handle 保持托盘存活，并响应主线程发来的语言切换。
+            Ok(handle) => {
+                while let Ok(lang) = lang_rx.recv() {
+                    let _ = handle.update(|tray: &mut RustMusicTray| tray.lang = lang);
+                }
+            }
             Err(err) => eprintln!("无法创建系统托盘：{err}"),
         }
     });

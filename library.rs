@@ -42,6 +42,16 @@ impl Track {
             format!("{} · {}", self.artist, self.album)
         }
     }
+
+    /// 资源库列表的排序键：艺术家、专辑、音轨号、标题。
+    pub fn sort_key(&self) -> (String, String, u32, String) {
+        (
+            self.artist.to_lowercase(),
+            self.album.to_lowercase(),
+            self.track_no.unwrap_or(u32::MAX),
+            self.title.to_lowercase(),
+        )
+    }
 }
 
 /// 递归扫描目录，读取音频标签；无法解析标签时退回文件名。
@@ -49,18 +59,7 @@ pub fn scan_folder(root: &Path) -> Vec<Track> {
     let mut tracks = Vec::new();
     walk(root, &mut tracks, 0);
 
-    tracks.sort_by(|a, b| {
-        a.artist
-            .to_lowercase()
-            .cmp(&b.artist.to_lowercase())
-            .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
-            .then_with(|| {
-                a.track_no
-                    .unwrap_or(u32::MAX)
-                    .cmp(&b.track_no.unwrap_or(u32::MAX))
-            })
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
+    tracks.sort_by_cached_key(|track| track.sort_key());
 
     tracks
 }
@@ -89,7 +88,7 @@ fn is_audio_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn read_track(path: &Path) -> Track {
+pub fn read_track(path: &Path) -> Track {
     let mut title = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().trim().to_string())

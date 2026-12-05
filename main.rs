@@ -1,3 +1,4 @@
+mod i18n;
 mod library;
 mod player;
 mod ui;
@@ -13,6 +14,10 @@ fn main() -> gtk::glib::ExitCode {
         .build();
 
     app.connect_startup(|_| {
+        // 固定深色偏好，避免浅色桌面上未覆盖的控件突然变白。
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(true);
+        }
         gtk::Window::set_default_icon_name("io.github.rustmusic.RustMusic");
         load_css();
     });
@@ -31,6 +36,12 @@ fn main() -> gtk::glib::ExitCode {
 fn configure_windowing() {
     if std::env::var_os("GSK_RENDERER").is_none() {
         std::env::set_var("GSK_RENDERER", "cairo");
+    }
+
+    // 各发行版默认的 GTK 主题不同（Adwaita / Breeze / Yaru / Orchis……），
+    // 统一使用 Adwaita 深色作为基础，再叠加应用自己的样式表，保证跨桌面一致。
+    if std::env::var_os("GTK_THEME").is_none() {
+        std::env::set_var("GTK_THEME", "Adwaita:dark");
     }
 
     if std::env::var_os("GDK_BACKEND").is_some() {

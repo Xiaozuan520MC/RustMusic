@@ -638,6 +638,153 @@ listview {
     padding: 0 18px;
 }
 
+.delete-file {
+    color: #ff6b6b;
+    font-weight: 700;
+}
+
+.delete-file:hover {
+    background-color: rgba(255, 107, 107, 0.12);
+}
+
 .delete-confirm {
     font-weight: 700;
+}
+
+
+/* ===== 跨桌面环境统一：提示与弹出层 ===== */
+/* 未显式覆盖的控件默认跟随系统 GTK 主题，这里统一成应用的深色风格。 */
+tooltip,
+tooltip.background {
+    background-color: #1c1c21;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    padding: 6px 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+popover.background {
+    background-color: #17171b;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* 内部容器保持透明，避免和 popover 本身叠成两层圆角边框 */
+popover.background > contents {
+    background-color: transparent;
+    border: none;
+    border-radius: 14px;
+    padding: 6px;
+}
+
+popover.background > arrow {
+    background-color: #17171b;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+menu,
+.menu {
+    background-color: #17171b;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+dropdown popover listview,
+dropdown popover listview > row,
+dropdown popover scrolledwindow,
+dropdown popover scrolledwindow > viewport {
+    background-color: transparent;
+    color: #ffffff;
+}
+
+dropdown popover listview > row {
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+dropdown popover listview > row:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+dropdown popover listview > row:selected {
+    /* 选中态使用浅色高亮，避免大面积橙色被误认为危险/删除按钮 */
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #ffffff;
+}
+
+dropdown popover listview > row:selected:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+/* 统一字体：各桌面默认字体不同会造成控件尺寸和行高差异 */
+window {
+    font-family: "Noto Sans CJK SC";
+}
+
+/* 歌词面板底部的导入工具栏 */
+.lyrics-toolbar {
+    padding: 2px 20px 10px;
+}
+
+.lyrics-import {
+    min-height: 30px;
+    padding: 0 16px;
+    border-radius: 999px;
+    font-size: 0.86em;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.lyrics-import:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+/* ===== 已移除歌曲列表 ===== */
+.restore-content {
+    padding: 18px 20px 20px;
+}
+
+.restore-scroll,
+.restore-scroll viewport,
+.restore-list {
+    background: transparent;
+}
+
+.restore-list .track-row {
+    margin: 2px 0;
+    padding: 8px 12px;
+}
+
+.removed-empty {
+    margin: 26px 0;
+    opacity: 0.55;
+}
+
+.restore-row-button {
+    min-height: 30px;
+    padding: 0 16px;
+    border-radius: 999px;
+    font-size: 0.86em;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.restore-row-button:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+/* ===== 3D 空间音频 ===== */
+.spatial-label {
+    font-size: 0.68em;
+    font-weight: 800;
+}
+
+.spatial-scale value {
+    font-size: 0.82em;
+    opacity: 0.65;
 }
